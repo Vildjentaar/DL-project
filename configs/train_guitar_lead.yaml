@@ -1,0 +1,22 @@
+# Config for Lead Guitar training (scratch weights, dedicated model)
+tokens: data/tokens_guitar
+runs_dir: data/runs
+target_roles:
+  - lead
+max_len: 4096
+micro_tokens: 16384
+accum: 6
+lr: 6.0e-4
+min_lr_ratio: 0.1
+warmup: 100
+weight_decay: 0.1
+dropout: 0.1
+grad_clip: 1.0
+epochs: 3
+eval_every: 100
+eval_items: 2000
+patience: 5
+log_every: 20
+ref_dropout: 0.5
+ctx_dropout: 0.3
+seed: 0

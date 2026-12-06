@@ -1,0 +1,9 @@
+# Labeling parameters. Provisional values; freeze after the S4 audit.
+version: 0
+K: 5
+T: 1.0
+lam_len: 1.0
+lam_depth: 1.0
+max_dip_len: 3
+min_len: 4
+activity_onsets: 2

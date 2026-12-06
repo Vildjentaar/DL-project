@@ -1,0 +1,40 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "songgen"
+version = "0.1.0"
+description = "Multi-track MIDI song generation system with structure-aware planning"
+authors = [{ name = "Deep Learning Audio Project" }]
+readme = "Multi-track MIDI song generation design plan.md"
+requires-python = ">=3.11"
+dependencies = [
+    "torch",
+    "pretty_midi>=0.2.10",
+    "pandas>=2.0.0",
+    "pyarrow>=14.0.0",
+    "pydantic>=2.0.0",
+    "transformers>=4.36.0",
+    "pedalboard>=0.9.0",
+    "pyyaml>=6.0",
+    "matplotlib>=3.8.0",
+    "tensorboard>=2.15.0",
+    "scipy>=1.11.0",
+    "numpy>=1.26.0",
+    "pytest>=7.4.0",
+    "streamlit>=1.30.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest",
+    "ipykernel",
+]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]

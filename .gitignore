@@ -1,0 +1,57 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ipynb_checkpoints/
+.ruff_cache/
+build/
+dist/
+
+# Virtual environments
+.venv/
+venv/
+
+# Credentials and local configuration
+.env
+.env.*
+!.env.example
+*.local.yaml
+*.local.json
+*.pem
+*.key
+
+# Datasets and generated artifacts
+/data/*
+!/data/README.md
+/exports/
+/outputs/
+/checkpoints/
+/runs/
+/logs/
+/wandb/
+
+# Model weights
+*.pt
+*.pth
+*.ckpt
+*.safetensors
+*.onnx
+
+# Dataset files
+*.parquet
+*.npy
+*.npz
+*.mid
+*.midi
+
+# Generated audio
+*.wav
+*.mp3
+*.flac
+
+# IDE and operating system
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

@@ -1,0 +1,24 @@
+# Fine-tuning config for drums and bass with reduced learning rate.
+tokens: data/tokens
+runs_dir: data/runs
+init_from: data/runs/drums_bass_v1/ckpt_step_2800_best.pt
+target_roles:
+  - drums
+  - bass
+max_len: 4096
+micro_tokens: 16384
+accum: 6
+lr: 1.5e-4              # 4x lower than baseline 6.0e-4
+min_lr_ratio: 0.1       # decays down to 1.5e-5
+warmup: 50              # gentle warmup for pretrained weights
+weight_decay: 0.1
+dropout: 0.1
+grad_clip: 1.0
+epochs: 2               # 2 fine-tuning epochs (~1980 steps)
+eval_every: 100         # evaluate every 100 steps
+eval_items: 2000
+patience: 5
+log_every: 20
+ref_dropout: 0.5
+ctx_dropout: 0.3
+seed: 0

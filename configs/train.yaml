@@ -1,0 +1,20 @@
+# Training defaults (overridable on the command line). See implementation plan S8.
+tokens: data/tokens
+runs_dir: data/runs
+max_len: 4096          # sequence cap; real sequences are far shorter
+micro_tokens: 16384    # padded tokens per micro-batch
+accum: 6               # ~98k tokens per optimizer step
+lr: 6.0e-4
+min_lr_ratio: 0.1
+warmup: 100
+weight_decay: 0.1
+dropout: 0.1
+grad_clip: 1.0
+epochs: 3
+eval_every: 200
+eval_items: 2000
+patience: 5
+log_every: 20
+ref_dropout: 0.5
+ctx_dropout: 0.3
+seed: 0
