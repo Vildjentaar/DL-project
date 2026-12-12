@@ -110,9 +110,15 @@ Artist-hash split, stable across runs: train 15,798 / val 879 / test 552.
    The `motif-cover-pilot` branch trains at S7 before the S5 representation gate; its own
    numbers show no motif sensitivity (NLL 1.3645 correct vs 1.3556 transposed vs 1.3380
    absent), so more training is unlikely to settle the question.
-4. **Provide the LMD-matched archive and Tagtraum labels** so the fully joined comparison
-   can run: `python -m songgen.data.manifest build --source lmd_tagtraum ...` then
-   `python -m songgen.data.manifest compare data/manifests/*.meta.json`.
+4. **Run the LMD-matched / Tagtraum comparison on your machine** - the archives live
+   there, not in this workspace:
+   ```powershell
+   python -m songgen.data.manifest build --source lmd_tagtraum `
+       --lmd lmd_matched.tar.gz --labels msd_tagtraum_cd2c.cls.zip --genre Rock --out data/manifests
+   python -m songgen.data.manifest compare data/manifests/*.meta.json --out outputs/dataset_comparison.md
+   ```
+   Post the resulting `dataset_comparison.md` back so we can settle the target-style vs.
+   motif-development dataset split with evidence.
 5. **Keep the pilot exploratory** - do not merge it into `main` until the S5 gate has evidence.
 6. Feasible training pools: 2,139 kept songs with all four roles, 5,761 with >=3 roles.
 
