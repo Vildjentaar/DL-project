@@ -1,0 +1,45 @@
+{
+  "songs_by_split": [
+    618,
+    93,
+    194
+  ],
+  "training_phrases": 40241,
+  "epoch": 8,
+  "single_step_test": {
+    "gap_accuracy": 0.5809706449508667,
+    "pitch_accuracy": 0.4085650146007538,
+    "loss": 2.972947597503662
+  },
+  "rollout_test": {
+    "phrases": 12662,
+    "onset_mae_steps": 2.3797190189361572,
+    "repeat_seed_rhythm_mae_steps": 3.0876638889312744,
+    "pitch_mae_semitones": 2.9576687812805176,
+    "stationary_pitch_mae": 3.1450798511505127
+  },
+  "pitch_policy": "median",
+  "pitch_policy_validation": {
+    "mode": {
+      "phrases": 5895,
+      "onset_mae_steps": 2.3137404918670654,
+      "repeat_seed_rhythm_mae_steps": 3.042832851409912,
+      "pitch_mae_semitones": 3.2314672470092773,
+      "stationary_pitch_mae": 3.16064453125
+    },
+    "median": {
+      "phrases": 5895,
+      "onset_mae_steps": 2.3106870651245117,
+      "repeat_seed_rhythm_mae_steps": 3.042832851409912,
+      "pitch_mae_semitones": 2.96878719329834,
+      "stationary_pitch_mae": 3.16064453125
+    }
+  },
+  "mode_rollout_test": {
+    "phrases": 12662,
+    "onset_mae_steps": 2.37962007522583,
+    "repeat_seed_rhythm_mae_steps": 3.0876638889312744,
+    "pitch_mae_semitones": 3.223325729370117,
+    "stationary_pitch_mae": 3.1450798511505127
+  }
+}

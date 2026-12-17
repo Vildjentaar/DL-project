@@ -15,6 +15,8 @@ planning, and conditional symbolic music generation.
 
 ## Documentation
 
+Start with [the team handoff and symbolic evaluation](docs/symbolic-cover-handoff.md)
+for the MIDI-only workflow, trained checkpoints, measured results and open work.
 See docs/ for the project proposal and implementation plan.
 
 ## Installation

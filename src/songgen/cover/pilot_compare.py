@@ -16,11 +16,14 @@ def main():
     parser.add_argument("checkpoints", type=Path, nargs="+")
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--device", choices=("cuda", "cpu"), default="cuda")
+    parser.add_argument("--split", choices=("val", "test"), default="val")
     args = parser.parse_args()
-    windows = [row for row in json.loads(args.data.read_bytes()) if row["split"] == "val"]
+    windows = [dict(row, split="val") for row in json.loads(args.data.read_bytes()) if row["split"] == args.split]
+    if not windows:
+        parser.error(f"No examples found for split {args.split}")
     shifts = (1, 3)
     batches = {shift: sample_sets(windows, shift=shift)["val"] for shift in shifts}
-    result = {"validation_tracks": len({row["track_id"] for row in windows}), "checkpoints": {}}
+    result = {"split": args.split, "tracks": len({row["track_id"] for row in windows}), "checkpoints": {}}
     for path in args.checkpoints:
         state = torch.load(path, map_location="cpu", weights_only=True)
         model = build_model(**state["model_options"]).to(args.device)

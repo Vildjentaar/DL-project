@@ -1,0 +1,141 @@
+param(
+    [Parameter(Mandatory)][string]$InputPath,
+    [ValidateSet('rock', 'metal')][string]$Style = 'metal',
+    [string]$Out,
+    [int]$Bars = 0,
+    [double]$Bpm = 0,
+    [double]$Downbeat = -1,
+    [string]$LeadStem,
+    [string]$BeatGuide,
+    [switch]$SynthLead,
+    [switch]$SkipSeparation,
+    [switch]$SkipLearnedRiff,
+    [switch]$SkipTabSequence,
+    [switch]$SkipPhraseGuitar,
+    [switch]$TryMotifContinuation,
+    [switch]$TryHarmonicMotif,
+    [switch]$TryJointMotif,
+    [switch]$GeneralMidi
+)
+
+$ErrorActionPreference = 'Stop'
+$project = Split-Path -Parent $PSScriptRoot
+$workspace = (Resolve-Path (Join-Path $project '..\..\..')).Path
+$python = Join-Path $workspace 'Labs\MIT_Lab3\.venv\Scripts\python.exe'
+$auditDeps = Join-Path $workspace 'Project\DL-project-upstream\outputs\audit_deps'
+$outputs = Join-Path $project 'outputs'
+$models = Join-Path $outputs 'audio_models'
+$band = Join-Path $outputs 'gigamidi_band'
+$inputFile = (Resolve-Path -LiteralPath $InputPath).Path
+if (-not $Out) {
+    $stem = [IO.Path]::GetFileNameWithoutExtension($inputFile)
+    $Out = Join-Path (Join-Path $outputs 'covers') ("{0}_{1}_{2}" -f $stem, $Style, (Get-Date -Format 'yyyyMMdd-HHmmss'))
+}
+$synth = Get-ChildItem (Join-Path $outputs 'listening_tools') -Recurse -File -Filter 'fluidsynth.exe' |
+    Select-Object -First 1 -ExpandProperty FullName
+if (-not $synth) { throw 'FluidSynth could not be located in outputs\listening_tools.' }
+
+$command = @(
+    '-m', 'songgen.cover.cover_song', $inputFile,
+    (Join-Path $band 'run_v4_harmony\band_planner.pt'),
+    (Join-Path $band $(if ($Style -eq 'metal') { 'run_v8_joint\character_groove.pt' } else { 'run_v6_character\character_groove.pt' })),
+    $Out, '--style', $Style, '--synth', $synth,
+    '--soundfont', (Join-Path $auditDeps 'pretty_midi\TimGM6mb.sf2')
+)
+$riff = Join-Path $band 'run_riff\riff_continuation.pt'
+if (-not $SkipLearnedRiff -and (Test-Path $riff)) { $command += @('--riff-model', $riff) }
+$bassTab = Join-Path $outputs 'guitar_techs\paired_tabs_audit.json'
+if (-not $SkipLearnedRiff -and (Test-Path $bassTab)) { $command += @('--bass-tab-profile', $bassTab) }
+$tabSequence = Join-Path $outputs 'guitar_techs\tab_sequence\tab_sequence.pt'
+if (-not $SkipTabSequence -and (Test-Path $tabSequence)) { $command += @('--tab-sequence-model', $tabSequence) }
+$phraseGuitar = Join-Path $outputs 'guitar_techs\phrase_guitar\phrase_guitar.pt'
+if (-not $SkipPhraseGuitar -and (Test-Path $phraseGuitar)) { $command += @('--phrase-guitar-model', $phraseGuitar) }
+$motif = Join-Path $outputs 'guitar_techs\motif_continuation\motif_continuation.pt'
+if (@($TryMotifContinuation,$TryHarmonicMotif,$TryJointMotif).Where({ $_ }).Count -gt 1) {
+    throw 'Choose one experimental motif model.'
+}
+if ($TryMotifContinuation) {
+    if (-not (Test-Path $motif)) { throw 'The experimental motif checkpoint was not found.' }
+    $command += @('--motif-continuation-model', $motif)
+}
+if ($TryHarmonicMotif) {
+    $harmonicMotif = Join-Path $outputs 'guitar_techs\harmonic_motif\harmonic_motif.pt'
+    if (-not (Test-Path $harmonicMotif)) { throw 'The harmonic motif checkpoint was not found.' }
+    $command += @('--motif-continuation-model', $harmonicMotif)
+}
+if ($TryJointMotif) {
+    $jointMotif = Join-Path $outputs 'guitar_techs\joint_motif\joint_motif.pt'
+    if (-not (Test-Path $jointMotif)) { throw 'The joint motif checkpoint was not found.' }
+    $command += @('--motif-continuation-model', $jointMotif)
+}
+if ([IO.Path]::GetExtension($inputFile) -notin @('.mid', '.midi')) {
+    $command += @('--pitch-model', (Join-Path $models 'basic_pitch.onnx'))
+    if (-not $SkipSeparation) {
+        $command += @('--separator-model', (Join-Path $models '955717e8-8726e21a.th'))
+    }
+    if (Test-Path (Join-Path $models 'small0.ckpt')) {
+        $command += @('--beat-model', (Join-Path $models 'small0.ckpt'))
+    }
+}
+if (-not $GeneralMidi) {
+    $dist = Join-Path $models 'EGuitarFSBS-dist2 SF2-20220911\EGuitarFSBS-dist2 bridge 20220911.sf2'
+    $clean = Join-Path $models 'EGuitarFSBS-clean bridge small SF2-20260807\EGuitarFSBS-clean bridge small 20260807.sf2'
+    $drums = Join-Path $models 'MuldjordKit-SF2-20201018\MuldjordKit 20201018.sf2'
+    if (Test-Path $clean) { $command += @('--clean-bank', $clean) }
+    if ($Style -eq 'metal' -and (Test-Path $dist)) { $command += @('--guitar-bank', $dist) }
+    if ($Style -eq 'rock' -and (Test-Path $clean)) { $command += @('--guitar-bank', $clean) }
+    if (Test-Path $drums) { $command += @('--drum-bank', $drums) }
+    $guitarData = Join-Path $outputs 'guitar_techs'
+    $mutes = Join-Path $guitarData 'palm_mutes.npz'
+    $expression = Join-Path $guitarData 'expression.json'
+    $vibrato = Join-Path $guitarData 'vibrato_profile.json'
+    if ($Style -eq 'metal' -and (Test-Path $mutes)) { $command += @('--mute-bank', $mutes) }
+    if (Test-Path $expression) { $command += @('--guitar-expression', $expression) }
+    if (Test-Path $vibrato) { $command += @('--vibrato-profile', $vibrato) }
+}
+if ($Bars -gt 0) { $command += @('--bars', $Bars) }
+if ($Bpm -gt 0) { $command += @('--bpm', $Bpm.ToString([Globalization.CultureInfo]::InvariantCulture)) }
+if ($Downbeat -ge 0) { $command += @('--downbeat', $Downbeat.ToString([Globalization.CultureInfo]::InvariantCulture)) }
+if ($LeadStem) { $command += @('--lead-stem', (Resolve-Path -LiteralPath $LeadStem).Path) }
+if ($BeatGuide) { $command += @('--beat-guide', (Resolve-Path -LiteralPath $BeatGuide).Path) }
+if ($SynthLead) { $command += @('--synth-lead') }
+
+$prior = $env:PYTHONPATH
+try {
+    $env:PYTHONPATH = @((Join-Path $project 'src'), (Join-Path $outputs 'audio_deps'),
+                       (Join-Path $outputs 'audio_model_deps'), $auditDeps, $prior) -join [IO.Path]::PathSeparator
+    & $python @command
+    if ($LASTEXITCODE -ne 0) { throw "Cover generation exited with code $LASTEXITCODE." }
+    if ($Style -eq 'metal') {
+        $arrangement = Join-Path $Out 'arrangement'
+        $plan = Join-Path $arrangement 'plan.json'
+        $density = Join-Path $band 'run_arrangement_density\arrangement_density.pt'
+        $boundaries = Join-Path $band 'run_recurrence_boundaries\recurrence_boundaries.pt'
+        $solo = Join-Path $outputs 'guitar_techs\joint_motif\joint_motif.pt'
+        $planArgs = @((Join-Path $PSScriptRoot 'plan_automatic_arrangement.py'), $Out, $density, $plan,
+                      '--boundary-model', $boundaries)
+        if ([IO.Path]::GetExtension($inputFile) -in @('.mid', '.midi')) {
+            $planArgs += @('--midi-source', $inputFile)
+        }
+        & $python @planArgs
+        if ($LASTEXITCODE -ne 0) { throw "Metal arrangement planning exited with code $LASTEXITCODE." }
+        $renderBanks = foreach ($bankPath in @($dist, $clean, $drums, $mutes)) {
+            if ($bankPath -and (Test-Path -LiteralPath $bankPath)) { $bankPath } else { '-' }
+        }
+        $font = Join-Path $auditDeps 'pretty_midi\TimGM6mb.sf2'
+        $renderArgs = @((Join-Path $PSScriptRoot 'render_section_arrangement.py'), $Out, $plan,
+                        $arrangement, $synth, $font) + @($renderBanks) + @('--solo-model', $solo)
+        if ($vibrato -and (Test-Path -LiteralPath $vibrato)) { $renderArgs += @('--solo-vibrato', $vibrato) }
+        $leadBank = Join-Path $outputs 'guitar_techs\lead_vibrato_di.npz'
+        if (-not $GeneralMidi -and (Test-Path -LiteralPath $leadBank)) {
+            $renderArgs += @('--lead-bank', $leadBank)
+        }
+        $leadRhythm = Join-Path $outputs 'guitar_techs\lead_rhythm\lead_rhythm.pt'
+        if (Test-Path -LiteralPath $leadRhythm) { $renderArgs += @('--lead-rhythm', $leadRhythm) }
+        & $python @renderArgs
+        if ($LASTEXITCODE -ne 0) { throw "Metal solo rendering exited with code $LASTEXITCODE." }
+        Write-Output (Join-Path $arrangement 'cover.wav')
+    }
+} finally {
+    $env:PYTHONPATH = $prior
+}

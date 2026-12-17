@@ -25,6 +25,7 @@ def read_parts(data):
         return {}
     parts = defaultdict(list)
     for index, track in enumerate(midi.tracks):
+        name = track.name.casefold()
         tick = 0
         programs = defaultdict(int)
         active = defaultdict(deque)
@@ -40,17 +41,16 @@ def read_parts(data):
                 start, program = active[msg.channel, msg.note].popleft()
                 pos = (start * 8 + midi.ticks_per_beat) // (2 * midi.ticks_per_beat)
                 dur = max(1, ((tick - start) * 8 + midi.ticks_per_beat) // (2 * midi.ticks_per_beat))
-                name = track.name.casefold()
                 parts[index, msg.channel, program, name].append((pos, msg.note, dur))
     return parts
 
 
-def choose_roles(parts):
+def choose_roles(parts, *, require_drums=True):
     pitched = [part for part in parts if part[1] != 9]
     guitars = [part for part in pitched if 24 <= part[2] <= 31]
     basses = [part for part in pitched if 32 <= part[2] <= 39]
     drums = [part for part in parts if part[1] == 9]
-    if not (guitars and basses and drums):
+    if not (guitars and basses) or (require_drums and not drums):
         return None
     melodic = [part for part in pitched if part not in basses and
                (part not in guitars or len(guitars) > 1) and len(parts[part]) >= 16]

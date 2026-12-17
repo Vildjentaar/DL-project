@@ -1,0 +1,65 @@
+{
+  "songs_by_split": [
+    95,
+    16,
+    28
+  ],
+  "selected_epochs": [
+    92,
+    84,
+    96
+  ],
+  "required_test_recall": 0.75,
+  "validation": {
+    "precision": 0.38086642599277976,
+    "recall": 0.8146718146718147,
+    "f1": 0.5190651906519065
+  },
+  "test": {
+    "recurrence": {
+      "threshold": 0.16000000000000003,
+      "exact": {
+        "precision": 0.4230769230769231,
+        "recall": 0.8205128205128205,
+        "f1": 0.5582870737509913
+      },
+      "within_one_bar": {
+        "precision": 0.47115384615384615,
+        "recall": 0.9137529137529138,
+        "f1": 0.6217287866772403
+      },
+      "predicted": 416,
+      "bars": 1995,
+      "human_labels": 429
+    },
+    "previous_same_calibration": {
+      "threshold": 0.09000000000000001,
+      "exact": {
+        "precision": 0.30032733224222585,
+        "recall": 0.8554778554778555,
+        "f1": 0.44457904300423984
+      },
+      "within_one_bar": {
+        "precision": 0.3265139116202946,
+        "recall": 0.9300699300699301,
+        "f1": 0.483343428225318
+      },
+      "predicted": 611,
+      "bars": 1995,
+      "human_labels": 429
+    },
+    "previous_default": {
+      "threshold": 0.51,
+      "exact": {
+        "precision": 0.6518987341772152,
+        "recall": 0.4801864801864802,
+        "f1": 0.553020134228188
+      },
+      "within_one_bar": {
+        "precision": 0.7025316455696202,
+        "recall": 0.5174825174825175,
+        "f1": 0.5959731543624162
+      }
+    }
+  }
+}

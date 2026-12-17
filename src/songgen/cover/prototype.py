@@ -77,16 +77,18 @@ def paired_placements(seed: int) -> dict[str, tuple[int, int]]:
     return {"structured": (0, 4), "unstructured": (0, Random(seed).choice([1, 2, 3, 5, 6, 7]))}
 
 
-def write_midi(path: Path, roles: dict[str, list[Event]], tempo: int) -> None:
+def write_midi(path: Path, roles: dict[str, list[Event]], tempo: int, *, bars: int = BARS,
+               programs: dict[str, int] | None = None) -> None:
     midi = MidiFile(ticks_per_beat=TICKS_PER_BEAT)
+    programs = PROGRAMS if programs is None else programs
     midi.add_track().extend([MetaMessage("time_signature"), MetaMessage("set_tempo", tempo=bpm2tempo(tempo))])
     for role, events in roles.items():
         track = MidiTrack()
         midi.tracks.append(track)
         track.name = role
         channel = CHANNELS[role]
-        if role in PROGRAMS:
-            track.append(Message("program_change", channel=channel, program=PROGRAMS[role]))
+        if role in programs:
+            track.append(Message("program_change", channel=channel, program=programs[role]))
         messages = []
         next_start = {}
         for event in reversed(sorted(events)):
@@ -94,7 +96,7 @@ def write_midi(path: Path, roles: dict[str, list[Event]], tempo: int) -> None:
             is_drum = role == "drums"
             pitch = class_to_gm(event.value) if is_drum else event.value
             end = start + (TICKS_PER_STEP // 2 if is_drum else event.dur * TICKS_PER_STEP)
-            end = min(end, next_start.get(pitch, BARS * N_POS * TICKS_PER_STEP))
+            end = min(end, next_start.get(pitch, bars * N_POS * TICKS_PER_STEP))
             if start >= end:
                 continue
             messages.extend(((start, 1, pitch), (end, 0, pitch)))
@@ -104,7 +106,7 @@ def write_midi(path: Path, roles: dict[str, list[Event]], tempo: int) -> None:
             track.append(Message("note_on" if on else "note_off", channel=channel,
                                  note=pitch, velocity=90 if on else 0, time=tick - previous))
             previous = tick
-        track.append(MetaMessage("end_of_track", time=BARS * N_POS * TICKS_PER_STEP - previous))
+        track.append(MetaMessage("end_of_track", time=bars * N_POS * TICKS_PER_STEP - previous))
     midi.save(path)
 
 

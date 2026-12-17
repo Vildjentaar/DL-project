@@ -1,0 +1,74 @@
+{
+  "songs_by_split": [
+    91,
+    14,
+    19
+  ],
+  "train_notes": 31077,
+  "train_phrases": 1947,
+  "epoch": 1,
+  "physical_prior": 0.0,
+  "validation": {
+    "notes": 3706,
+    "phrases": 196,
+    "string_accuracy": 0.5315704263356719,
+    "whole_phrase_accuracy": 0.1989795918367347,
+    "physical_string_accuracy": 0.5121424716675661,
+    "physical_whole_phrase_accuracy": 0.1989795918367347,
+    "lowest_fret_accuracy": 0.5194279546681058,
+    "technique_f1": {
+      "palm_mute": 0.340192049741745,
+      "hammer": 0.04173913225531578,
+      "slide": 0.00913241971284151,
+      "let_ring": 0.37763771414756775
+    },
+    "technique_precision": {
+      "palm_mute": 0.22669103741645813,
+      "hammer": 0.022140221670269966,
+      "slide": 0.004587155766785145,
+      "let_ring": 0.24423962831497192
+    },
+    "technique_positives": {
+      "palm_mute": 182,
+      "hammer": 66,
+      "slide": 17,
+      "let_ring": 828
+    },
+    "string_change_accuracy": 0.8635327635327635
+  },
+  "test": {
+    "notes": 4809,
+    "phrases": 348,
+    "string_accuracy": 0.6159284674568517,
+    "whole_phrase_accuracy": 0.35344827586206895,
+    "physical_string_accuracy": 0.5911831981700977,
+    "physical_whole_phrase_accuracy": 0.33045977011494254,
+    "lowest_fret_accuracy": 0.5899355375337908,
+    "technique_f1": {
+      "palm_mute": 0.045300114899873734,
+      "hammer": 0.027184465900063515,
+      "slide": 0.016907216981053352,
+      "let_ring": 0.010463378392159939
+    },
+    "technique_precision": {
+      "palm_mute": 0.02355712652206421,
+      "hammer": 0.014028056524693966,
+      "slide": 0.008525680750608444,
+      "let_ring": 0.005259203724563122
+    },
+    "technique_positives": {
+      "palm_mute": 34,
+      "hammer": 64,
+      "slide": 41,
+      "let_ring": 21
+    },
+    "string_change_accuracy": 0.8659493387132929
+  },
+  "string_model_beats_heuristics": true,
+  "active_techniques": {
+    "palm_mute": false,
+    "hammer": false,
+    "slide": false,
+    "let_ring": false
+  }
+}
