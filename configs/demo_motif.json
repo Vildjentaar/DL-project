@@ -1,0 +1,14 @@
+{
+  "motif_id": "demo",
+  "canonical_content": {
+    "length_beats": 4,
+    "notes": [
+      {"pitch": 64, "onset": 0, "duration": 0.5},
+      {"pitch": 67, "onset": 0.75, "duration": 0.25},
+      {"pitch": 69, "onset": 1, "duration": 0.5},
+      {"pitch": 67, "onset": 1.5, "duration": 0.5},
+      {"pitch": 64, "onset": 2, "duration": 1},
+      {"pitch": 62, "onset": 3, "duration": 0.5}
+    ]
+  }
+}
