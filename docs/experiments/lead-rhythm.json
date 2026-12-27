@@ -1,0 +1,25 @@
+{
+  "songs_by_split": [
+    76,
+    14,
+    19
+  ],
+  "examples_by_split": [
+    35906,
+    4497,
+    8508
+  ],
+  "epoch": 13,
+  "learned": {
+    "accuracy": 0.6640808582305908,
+    "mae_sixteenths": 0.7577574253082275
+  },
+  "most_common": {
+    "accuracy": 0.44581571221351624,
+    "mae_sixteenths": 1.1553832292556763
+  },
+  "repeat_previous": {
+    "accuracy": 0.6596145033836365,
+    "mae_sixteenths": 0.9431123733520508
+  }
+}

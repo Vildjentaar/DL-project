@@ -1,0 +1,89 @@
+{
+  "training_windows": 18461,
+  "training_metal_windows": 3725,
+  "epoch": 10,
+  "validation": {
+    "rock": {
+      "windows": 520,
+      "roles": {
+        "bass": {
+          "model_mae_attacks_per_half_bar": 1.14280366897583,
+          "style_mean_mae": 1.194758653640747,
+          "phrase_position_baseline_mae": 1.1922048330307007
+        },
+        "guitar": {
+          "model_mae_attacks_per_half_bar": 1.1917916536331177,
+          "style_mean_mae": 1.322229266166687,
+          "phrase_position_baseline_mae": 1.3246138095855713
+        },
+        "kick": {
+          "model_mae_attacks_per_half_bar": 0.7824404239654541,
+          "style_mean_mae": 0.7414788007736206,
+          "phrase_position_baseline_mae": 0.739794909954071
+        }
+      }
+    },
+    "metal": {
+      "windows": 69,
+      "roles": {
+        "bass": {
+          "model_mae_attacks_per_half_bar": 1.6016080379486084,
+          "style_mean_mae": 1.398088812828064,
+          "phrase_position_baseline_mae": 1.402502179145813
+        },
+        "guitar": {
+          "model_mae_attacks_per_half_bar": 1.6379926204681396,
+          "style_mean_mae": 1.6991982460021973,
+          "phrase_position_baseline_mae": 1.7081784009933472
+        },
+        "kick": {
+          "model_mae_attacks_per_half_bar": 1.6614607572555542,
+          "style_mean_mae": 1.5213778018951416,
+          "phrase_position_baseline_mae": 1.5161528587341309
+        }
+      }
+    }
+  },
+  "test": {
+    "rock": {
+      "windows": 660,
+      "roles": {
+        "bass": {
+          "model_mae_attacks_per_half_bar": 1.1564899682998657,
+          "style_mean_mae": 1.2779303789138794,
+          "phrase_position_baseline_mae": 1.2766872644424438
+        },
+        "guitar": {
+          "model_mae_attacks_per_half_bar": 1.317878246307373,
+          "style_mean_mae": 1.4339230060577393,
+          "phrase_position_baseline_mae": 1.4348070621490479
+        },
+        "kick": {
+          "model_mae_attacks_per_half_bar": 0.8257976174354553,
+          "style_mean_mae": 0.7932557463645935,
+          "phrase_position_baseline_mae": 0.790468156337738
+        }
+      }
+    },
+    "metal": {
+      "windows": 24,
+      "roles": {
+        "bass": {
+          "model_mae_attacks_per_half_bar": 1.3043626546859741,
+          "style_mean_mae": 1.3013031482696533,
+          "phrase_position_baseline_mae": 1.3048378229141235
+        },
+        "guitar": {
+          "model_mae_attacks_per_half_bar": 1.5671848058700562,
+          "style_mean_mae": 1.8565839529037476,
+          "phrase_position_baseline_mae": 1.8646183013916016
+        },
+        "kick": {
+          "model_mae_attacks_per_half_bar": 0.7926709055900574,
+          "style_mean_mae": 1.3949506282806396,
+          "phrase_position_baseline_mae": 1.392407774925232
+        }
+      }
+    }
+  }
+}

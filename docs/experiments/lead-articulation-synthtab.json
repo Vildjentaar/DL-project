@@ -1,0 +1,30 @@
+{
+  "songs_by_split": [
+    91,
+    14,
+    19
+  ],
+  "notes_by_split": [
+    27745,
+    3379,
+    4432
+  ],
+  "epoch": 3,
+  "threshold": 0.42000001668930054,
+  "validation_mae": 0.03805505856871605,
+  "validation_baseline_mae": 0.03805961087346077,
+  "test": {
+    "learned": {
+      "mae": 0.021114297211170197,
+      "short_note_mae": 0.49089086055755615,
+      "short_note_precision": 0.0,
+      "short_note_recall": 0.0
+    },
+    "full_hold_baseline": {
+      "mae": 0.019941013306379318,
+      "short_note_mae": 0.49089086055755615,
+      "short_note_precision": 0.0,
+      "short_note_recall": 0.0
+    }
+  }
+}

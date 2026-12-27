@@ -1,0 +1,52 @@
+{
+  "test_songs": 126,
+  "marker_slots": 20399,
+  "major_minor_slots": 19589,
+  "note_based_harmony_covered_marker_slots": 17033,
+  "harmony_without_marker_input": {
+    "v4": {
+      "root_accuracy": 0.3622726604245306,
+      "major_minor_root_and_quality_accuracy": 0.22492215018632905
+    },
+    "conditioned": {
+      "root_accuracy": 0.8665130643659003,
+      "major_minor_root_and_quality_accuracy": 0.8701822451375772
+    }
+  },
+  "mean_within_song_bar_activity_correlation": {
+    "rock_v4": {
+      "correlation": 0.21304178801839513,
+      "songs": 126
+    },
+    "rock_harmony_only": {
+      "correlation": 0.3242318716874074,
+      "songs": 126
+    },
+    "rock_conditioned": {
+      "correlation": 0.8898301580657647,
+      "songs": 126
+    },
+    "metal_v4": {
+      "correlation": 0.2207636520301157,
+      "songs": 126
+    },
+    "metal_harmony_only": {
+      "correlation": 0.3368086514970891,
+      "songs": 126
+    },
+    "metal_conditioned": {
+      "correlation": 0.8632161158006056,
+      "songs": 126
+    }
+  },
+  "demo_checks": {
+    "styles": [
+      "rock",
+      "metal"
+    ],
+    "exact_source_lead_onsets_durations_pitches_velocities": true,
+    "exact_source_tempo_map": true,
+    "four_tone_source_chords_retained": true,
+    "source_break_retained": true
+  }
+}
