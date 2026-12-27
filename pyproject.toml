@@ -7,10 +7,11 @@ name = "songgen"
 version = "0.1.0"
 description = "Multi-track MIDI song generation system with structure-aware planning"
 authors = [{ name = "Deep Learning Audio Project" }]
-readme = "Multi-track MIDI song generation design plan.md"
+readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
     "torch",
+    "mido>=1.3",
     "pretty_midi>=0.2.10",
     "pandas>=2.0.0",
     "pyarrow>=14.0.0",
@@ -27,7 +28,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-cover = ["soundfile>=0.12", "duckdb>=1.1", "PyGuitarPro>=0.10"]
+cover = ["soundfile>=0.12", "onnxruntime>=1.17", "duckdb>=1.1", "PyGuitarPro>=0.10"]
 dev = [
     "pytest",
     "ipykernel",

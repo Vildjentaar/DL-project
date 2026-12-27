@@ -1,5 +1,7 @@
 # Rock ve metal cover projesi ekip devri
 
+> Bu belge önceki deney profilini kaydeder. Güncel çalıştırma komutu ve model paketi için [renderer handoff](renderer-handoff.md) belgesini kullanın.
+
 ## Projenin hedefi
 
 Girdi şarkının tanınabilir melodisini, armonisini, tempo haritasını ve bölüm dinamiklerini koruyarak eşliği rock veya metal diline dönüştürmek. Değerlendirme birimi MIDI olaylarıdır. Gitarın ses bankasıyla nasıl duyulduğu, MIDI çıktısını dinlemek için kullanılan ayrı bir render aşamasıdır.

@@ -19,6 +19,46 @@ from .prototype import BARS
 TARGET_ROLES = ("drums", "bass", "rhythm")
 
 
+def inspect_midi_meters(midi: MidiFile) -> dict:
+    """Inspect all MIDI time_signature meta events without modifying or rescaling bar boundaries."""
+    raw = []
+    for ti, track in enumerate(midi.tracks):
+        tick = 0
+        for msg in track:
+            tick += msg.time
+            if msg.type == "time_signature":
+                raw.append((tick, ti, (int(msg.numerator), int(msg.denominator))))
+    raw.sort(key=lambda x: (x[0], x[1]))
+    # Collapse simultaneous meta events at same tick to the last effective one
+    dedup = []
+    for tick, _, m in raw:
+        if dedup and dedup[-1][0] == tick:
+            dedup[-1] = (tick, m)
+        else:
+            dedup.append((tick, m))
+    # Remove redundant consecutive identical time signatures
+    changes = []
+    for tick, m in dedup:
+        if not changes or changes[-1][1] != m:
+            changes.append((tick, m))
+    unique_meters = sorted({m for _, m in changes})
+    non_4_4 = [m for m in unique_meters if m != (4, 4)]
+    has_meter_change = len(changes) > 1
+    if not non_4_4:
+        category = "native_4_4"
+    elif has_meter_change:
+        category = "meter_change"
+    else:
+        category = f"constant_non_4_4_{non_4_4[0][0]}_{non_4_4[0][1]}"
+    return {
+        "supported_4_4": len(non_4_4) == 0,
+        "category": category,
+        "unique_meters": [f"{a}/{b}" for a, b in unique_meters],
+        "effective_changes": [{"tick": int(tk), "meter": f"{a}/{b}"} for tk, (a, b) in changes],
+        "has_meter_change": has_meter_change,
+    }
+
+
 def read_parts(data):
     midi = MidiFile(file=BytesIO(data))
     if midi.type == 2 or midi.ticks_per_beat < 1:
@@ -43,6 +83,90 @@ def read_parts(data):
                 dur = max(1, ((tick - start) * 8 + midi.ticks_per_beat) // (2 * midi.ticks_per_beat))
                 parts[index, msg.channel, program, name].append((pos, msg.note, dur))
     return parts
+
+
+def validate_window_4_4(midi, start_bar, bars):
+    """Verify that [start_bar, start_bar + bars) is natively 4/4 and downbeat-aligned.
+
+    Never rescales or forces non-4/4 meters (3/4, 6/8, meter changes inside the window,
+    or pre-window meter changes that shift 4/4 downbeats) into 4/4.
+    """
+    if midi.type == 2 or midi.ticks_per_beat < 1:
+        return False, "unsupported_midi_type_or_tpb"
+    if start_bar < 1 or bars < 1:
+        return False, "invalid_window_bounds"
+    tpb = midi.ticks_per_beat
+    bar_ticks = 4 * tpb
+    win_start_tick = (start_bar - 1) * bar_ticks
+    win_end_tick = win_start_tick + bars * bar_ticks
+
+    raw_ts = []
+    for ti, track in enumerate(midi.tracks):
+        tick = 0
+        for msg in track:
+            tick += msg.time
+            if msg.type == "time_signature":
+                raw_ts.append((tick, ti, (msg.numerator, msg.denominator)))
+    raw_ts.sort(key=lambda item: (item[0], item[1]))
+
+    # Collapse simultaneous meta events at the same tick to the last effective event at that tick.
+    by_tick = []
+    for tick, _, meter in raw_ts:
+        if by_tick and by_tick[-1][0] == tick:
+            by_tick[-1] = (tick, meter)
+        else:
+            by_tick.append((tick, meter))
+
+    active_meter = (4, 4)
+    segment_start_tick = 0
+    for tick, meter in by_tick:
+        if tick <= win_start_tick:
+            if meter != active_meter:
+                segment_start_tick = tick
+                active_meter = meter
+        elif tick < win_end_tick:
+            if meter != (4, 4):
+                return False, f"meter_change_inside_window:{meter[0]}/{meter[1]}@tick={tick}"
+        else:
+            break
+
+    if active_meter != (4, 4):
+        return False, f"non_4_4_at_window_start:{active_meter[0]}/{active_meter[1]}"
+    offset = (win_start_tick - segment_start_tick) % bar_ticks
+    if offset != 0:
+        return False, f"downbeat_misaligned_offset_ticks:{offset}"
+    return True, "ok"
+
+
+def read_parts_for_window(data, start_bar, bars):
+    """Parse MIDI parts when the approved window [start_bar, start_bar + bars) is natively 4/4.
+
+    Returns (parts, reason). Unlike read_parts(), non-4/4 time_signature events strictly outside
+    a downbeat-aligned 4/4 window do not discard the window, while any non-4/4 or misaligned
+    window is still rejected cleanly without rescaling.
+    """
+    midi = MidiFile(file=BytesIO(data))
+    ok, reason = validate_window_4_4(midi, start_bar, bars)
+    if not ok:
+        return {}, reason
+    parts = defaultdict(list)
+    for index, track in enumerate(midi.tracks):
+        name = track.name.casefold()
+        tick = 0
+        programs = defaultdict(int)
+        active = defaultdict(deque)
+        for msg in track:
+            tick += msg.time
+            if msg.type == "program_change":
+                programs[msg.channel] = msg.program
+            if msg.type == "note_on" and msg.velocity:
+                active[msg.channel, msg.note].append((tick, programs[msg.channel]))
+            elif msg.type in ("note_on", "note_off") and active.get((msg.channel, msg.note)):
+                start, program = active[msg.channel, msg.note].popleft()
+                pos = (start * 8 + midi.ticks_per_beat) // (2 * midi.ticks_per_beat)
+                dur = max(1, ((tick - start) * 8 + midi.ticks_per_beat) // (2 * midi.ticks_per_beat))
+                parts[index, msg.channel, program, name].append((pos, msg.note, dur))
+    return parts, "ok"
 
 
 def choose_roles(parts, *, require_drums=True):

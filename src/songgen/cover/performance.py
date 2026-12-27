@@ -540,13 +540,260 @@ def midi_tick_seconds(midi):
     return seconds
 
 
+def _split_rhythm_for_render(midi, profile):
+    """Create a render-only copy of `midi` splitting a single `rhythm` track into stereo/muted lanes.
+
+    Does NOT alter the saved cover.mid or touch lead, bass, drums, or guitar_feature tracks.
+    - "standard": returns `midi` untouched.
+    - "stereo_double": splits `rhythm` into panned `guitar_open_L` (pan 36) and `guitar_open_R` (pan 92)
+      with deterministic micro-timing (~14-18 ms), velocity layering, and subtle +-4 cent detune
+      to avoid mono comb-filter cancellation.
+    - "stereo_palm_mute": additionally routes short damped rhythm hits (duration <= 0.36 beats)
+      to `guitar_muted_L` / `guitar_muted_R` so `render_mix(..., mute_bank=palm_mutes.npz)` renders
+      them with alternating recorded palm-mute takes.
+    """
+    if profile == "standard" or not any(t.name == "rhythm" for t in midi.tracks[1:]):
+        return midi
+    if profile not in ("stereo_double", "stereo_palm_mute"):
+        raise ValueError(f"Unsupported guitar_render_profile: {profile}")
+
+    tpb = midi.ticks_per_beat
+    out = MidiFile(ticks_per_beat=tpb)
+    out.tracks.append(midi.tracks[0])
+    total_ticks = max(sum(m.time for m in tr) for tr in midi.tracks)
+
+    rhythm_idx = None
+    rhythm_track = None
+    for idx, tr in enumerate(midi.tracks[1:], 1):
+        if tr.name == "rhythm":
+            rhythm_idx, rhythm_track = idx, tr
+        else:
+            out.tracks.append(tr)
+    if rhythm_track is None:
+        return midi
+
+    program = next((m.program for m in rhythm_track if m.type == "program_change"), 30)
+    channel = next((m.channel for m in rhythm_track if hasattr(m, "channel")), 1)
+    raw_notes = sorted(track_pitch_events(midi, (rhythm_idx, channel, program, rhythm_track.name)))
+    if not raw_notes:
+        out.tracks.append(rhythm_track)
+        return out
+
+    # Cluster simultaneous / strummed chord strikes (within tpb // 24 ticks ~ 20 ticks at 480 tpb)
+    strum_tol = max(1, tpb // 24)
+    clusters = []
+    for ev in raw_notes:
+        if clusters and ev[0] - clusters[-1][0][0] <= strum_tol:
+            clusters[-1].append(ev)
+        else:
+            clusters.append([ev])
+
+    sec_by_tick = midi_tick_seconds(midi)
+    max_t_idx = len(sec_by_tick) - 1
+    # Estimate local seconds-per-beat around each strike for tempo-independent Haas micro-delay (ms)
+    def _ms_to_ticks(start_tick: int, target_ms: float) -> int:
+        s0 = float(sec_by_tick[min(start_tick, max_t_idx)])
+        target_s = s0 + target_ms / 1000.0
+        t1 = int(np.searchsorted(sec_by_tick, target_s, side="left"))
+        return max(1, t1 - start_tick)
+
+    # Pre-compute cluster start times and right-lane start times so right-lane tails NEVER overrun next attacks
+    cluster_is_mute = []
+    cluster_delay_ticks = []
+    for c_idx, cluster in enumerate(clusters):
+        med_dur_beats = float(np.median([(e - s) for s, e, _, _ in cluster])) / tpb
+        is_mute = (profile == "stereo_palm_mute") and (med_dur_beats <= 0.36)
+        # Tempo-independent Haas delay: 6.5-8.0 ms on tight palm mutes, 10.5-12.5 ms on open chords
+        target_ms = (6.5 + 0.75 * (c_idx % 3)) if is_mute else (10.5 + 1.0 * (c_idx % 3))
+        cluster_is_mute.append(is_mute)
+        cluster_delay_ticks.append(_ms_to_ticks(cluster[0][0], target_ms))
+
+    open_l, open_r, muted_l, muted_r = [], [], [], []
+    choke_gap = max(2, tpb // 64)
+    for c_idx, cluster in enumerate(clusters):
+        is_mute = cluster_is_mute[c_idx]
+        delay = cluster_delay_ticks[c_idx]
+        next_start = clusters[c_idx + 1][0][0] if c_idx + 1 < len(clusters) else total_ticks
+        next_is_mute = cluster_is_mute[c_idx + 1] if c_idx + 1 < len(clusters) else False
+        next_start_r = (
+            min(next_start + cluster_delay_ticks[c_idx + 1], total_ticks)
+            if c_idx + 1 < len(clusters)
+            else total_ticks
+        )
+        # If an open chord leads into a tight palm-mute strike, stop the open chord cleanly just before the mute
+        open_to_mute_gap = max(choke_gap, tpb // 32) if (not is_mute and next_is_mute) else choke_gap
+        max_end_l = max(cluster[0][0] + 1, min(total_ticks, next_start - open_to_mute_gap))
+        for s, e, pitch, vel in cluster:
+            end_l = min(e, max_end_l, total_ticks)
+            if end_l <= s:
+                continue
+            s_r = min(s + delay, max(s + 1, next_start - 1), total_ticks - 1)
+            max_end_r = max(s_r + 1, min(total_ticks, next_start - choke_gap, next_start_r - open_to_mute_gap))
+            end_r = min(e + delay, max_end_r, total_ticks)
+            if end_r <= s_r:
+                end_r = min(total_ticks, s_r + max(1, min(end_l - s, max_end_r - s_r)))
+            if is_mute:
+                muted_l.append(Attack(s, end_l, pitch, vel))
+                muted_r.append(Attack(s_r, end_r, pitch, max(38, vel - 5)))
+            else:
+                open_l.append(Attack(s, end_l, pitch, vel))
+                open_r.append(Attack(s_r, end_r, pitch, max(38, vel - 8)))
+
+    def make_lane(name, ch, prog, pan, attacks, detune=0):
+        tr = performance_track(name, ch, prog, pan, attacks, total_ticks)
+        if detune != 0:
+            # Insert subtle constant detune after pan CC and reset to 0 before end_of_track
+            tr.insert(2, Message("pitchwheel", channel=ch, pitch=detune, time=0))
+            tr.insert(len(tr) - 1, Message("pitchwheel", channel=ch, pitch=0, time=0))
+        return tr
+
+    if open_l:
+        out.tracks.append(make_lane("guitar_open_L", 1, program, 36, open_l, detune=-140))
+    if open_r:
+        out.tracks.append(make_lane("guitar_open_R", 4, program, 92, open_r, detune=180))
+    if muted_l:
+        out.tracks.append(make_lane("guitar_muted_L", 5, 28, 32, muted_l, detune=0))
+    if muted_r:
+        out.tracks.append(make_lane("guitar_muted_R", 6, 28, 96, muted_r, detune=0))
+    return out
+
+
+def _apply_open_to_mute_choke(open_audio, midi, rate, seconds_by_tick):
+    """Smoothly choke FluidSynth's open-guitar release tail right when recorded palm-mute hits begin.
+
+    Prevents distorted open-chord sustain tails from smearing across subsequent tight palm-mute chugs,
+    releasing smoothly right before the next open chord attack.
+    """
+    max_idx = len(seconds_by_tick) - 1
+
+    def _onsets(prefixes):
+        pts = []
+        for tr in midi.tracks[1:]:
+            if any(tr.name.startswith(p) for p in prefixes):
+                tk = 0
+                for msg in tr:
+                    tk += msg.time
+                    if msg.type == "note_on" and msg.velocity:
+                        pts.append(float(seconds_by_tick[min(tk, max_idx)]))
+        return sorted(pts)
+
+    mute_onsets = _onsets(("guitar_muted",))
+    open_onsets = _onsets(("guitar_open",))
+    if not mute_onsets or not open_onsets:
+        return open_audio
+
+    n = len(open_audio)
+    env = np.ones(n, dtype=np.float32)
+    fade = max(8, round(0.014 * rate))  # 14 ms smooth raised-cosine choke
+    open_arr = np.asarray(open_onsets, dtype=np.float64)
+
+    # Group contiguous mute strikes that happen before the next open attack into one mute window
+    i = 0
+    while i < len(mute_onsets):
+        m_start = mute_onsets[i]
+        idx_open = int(np.searchsorted(open_arr, m_start + 0.008, side="left"))
+        next_open = float(open_arr[idx_open]) if idx_open < len(open_arr) else (n / rate)
+        # Advance past all mutes inside this same open-to-open mute window
+        while i < len(mute_onsets) and mute_onsets[i] < next_open - 0.004:
+            i += 1
+        s0 = max(0, min(n, round((m_start - 0.004) * rate)))
+        s1 = max(s0, min(n, round((next_open - 0.006) * rate)))
+        if s1 <= s0 + 4:
+            continue
+        f_in = min(fade, s1 - s0)
+        if f_in > 1:
+            t = np.linspace(0.0, np.pi, f_in, dtype=np.float32)
+            env[s0 : s0 + f_in] = np.minimum(env[s0 : s0 + f_in], 0.04 + 0.96 * 0.5 * (1.0 + np.cos(t)))
+        if s0 + f_in < s1:
+            env[s0 + f_in : s1] = np.minimum(env[s0 + f_in : s1], 0.04)
+        f_out = min(fade, n - s1)
+        if f_out > 1:
+            t = np.linspace(0.0, np.pi, f_out, dtype=np.float32)
+            ramp_up = 0.04 + 0.96 * 0.5 * (1.0 - np.cos(t))
+            env[s1 : s1 + f_out] = np.minimum(env[s1 : s1 + f_out], ramp_up)
+    return open_audio * env[:, None]
+
+
+def _vocal_focus_guitar_carve(mixes, rate, *, real_vocal: bool):
+    """Apply guitar-only dynamic vocal-presence EQ carve (1.3-3.6 kHz) and measured level ride.
+
+    Preserves drums and bass impact on chorus entries and solo returns while opening clear space
+    for active vocals/lead and letting guitars bloom back in vocal gaps.
+    """
+    from scipy.ndimage import maximum_filter1d
+    from scipy.signal import butter, sosfilt
+
+    lead = mixes["lead"]
+    guitars = mixes["guitars"]
+    hop = rate // 40  # 25 ms analysis hop
+    n_frames = len(lead) // hop
+    if n_frames < 4:
+        return {}
+
+    def _frms(arr):
+        t = arr[: n_frames * hop].reshape(n_frames, hop, 2)
+        return np.sqrt(np.mean(t ** 2, axis=(1, 2)))
+
+    l_rms = _frms(lead)
+    active = l_rms[l_rms > 0.0015]
+    if not len(active):
+        return {}
+    ref = max(0.012, float(np.quantile(active, 0.72)))
+    raw_pres = np.clip((l_rms - 0.16 * ref) / (0.68 * ref), 0.0, 1.0)
+    # 50 ms lookahead for vocal attacks + smooth 220 ms phrase release so guitars swell back cleanly in gaps
+    env_f = maximum_filter1d(raw_pres, size=3, mode="nearest").astype(np.float32)
+    rel = float(np.exp(-(hop / rate) / 0.22))
+    att = float(np.exp(-(hop / rate) / 0.025))
+    smooth = env_f.copy()
+    for i in range(1, len(smooth)):
+        if env_f[i] >= smooth[i - 1]:
+            smooth[i] = att * smooth[i - 1] + (1.0 - att) * env_f[i]
+        else:
+            smooth[i] = rel * smooth[i - 1] + (1.0 - rel) * env_f[i]
+    x = np.arange(len(smooth)) * hop + hop / 2.0
+    v_env = np.interp(np.arange(len(lead)), x, smooth).astype(np.float32)[:, None]
+
+    # 1. Dynamic mid-presence band carve (1.3-3.6 kHz) ONLY on rhythm guitars while vocal/lead is active
+    pres_sos = butter(2, [1300, 3600], "bandpass", fs=rate, output="sos")
+    g_pres = sosfilt(pres_sos, guitars, axis=0).astype(np.float32)
+    # Subtract up to 42% (~-4.7 dB in presence band) when v_env == 1.0, 0 dB in vocal gaps!
+    carve_depth = 0.42 if real_vocal else 0.44
+    guitars_carved = guitars - (carve_depth * v_env) * g_pres
+
+    # 2. Measured guitar-only broadband level ride (-2.8 dB real vocal / -2.5 dB MIDI lead at full v_env)
+    duck_lin = 0.28 if real_vocal else 0.25
+    guitars_out = guitars_carved * (1.0 - duck_lin * v_env)
+    mixes["guitars"] = guitars_out.astype(np.float32)
+
+    # 3. Gentle vocal clarity polish (85 Hz HPF + subtle +1.5 dB presence air on real vocal stem only)
+    if real_vocal:
+        v_clean = sosfilt(butter(2, 85, "highpass", fs=rate, output="sos"), lead, axis=0).astype(np.float32)
+        v_air = sosfilt(butter(2, [2200, 4800], "bandpass", fs=rate, output="sos"), v_clean, axis=0).astype(np.float32)
+        mixes["lead"] = (v_clean + 0.16 * v_air).astype(np.float32)
+
+    voiced = l_rms >= 0.35 * ref
+    if not voiced.any():
+        return {}
+    g_before_p = _frms(sosfilt(pres_sos, guitars, axis=0))
+    g_after_p = _frms(sosfilt(pres_sos, mixes["guitars"], axis=0))
+    return {
+        "mode": "vocal_focus_v1",
+        "voiced_frames_25ms": int(voiced.sum()),
+        "guitar_presence_cut_db_median": round(float(np.median(20 * np.log10(np.maximum(g_after_p[voiced], 1e-7) / np.maximum(g_before_p[voiced], 1e-7)))), 2),
+        "drums_ducked_by_vocal": False,
+        "bass_ducked_by_vocal": False,
+    }
+
+
 def render_mix(midi_path, out_dir, synth, font, *, lead_audio=None, style="metal", banks=None, mute_bank=None,
-               lead_bank=None):
+               lead_bank=None, guitar_render_profile="standard", mix_profile="standard"):
     """Render synchronized stems and a vocal-aware stereo mix."""
     from scipy.signal import butter, sosfilt
     import soundfile as sf
 
-    midi = MidiFile(midi_path)
+    if mix_profile not in ("standard", "vocal_focus_v1"):
+        raise ValueError(f"Unsupported mix_profile: {mix_profile}")
+    midi = _split_rhythm_for_render(MidiFile(midi_path), guitar_render_profile)
     groups = {"drums": ["drums"], "bass": ["bass"], "lead": ["lead"],
               "guitars": [t.name for t in midi.tracks if t.name.startswith(("guitar_", "harmony_", "rhythm"))
                           and t.name != "guitar_feature"]}
@@ -597,21 +844,64 @@ def render_mix(midi_path, out_dir, synth, font, *, lead_audio=None, style="metal
             if mute_bank is not None and mute_names:
                 from .guitar_samples import render_muted
 
-                voiced.append(render_muted(midi, mute_names, mute_bank, rate, midi_tick_seconds(midi)))
+                muted_audio = render_muted(midi, mute_names, mute_bank, rate, midi_tick_seconds(midi))
+                voiced.append(("muted", muted_audio))
                 taken.update(mute_names)
-            for label, prefixes in (("guitar", ("guitar_open", "guitar_muted")),
+            for label, prefixes in (("guitar", ("guitar_open", "guitar_muted", "rhythm")),
                                     ("clean", ("harmony_", "guitar_arpeggio"))):
                 selection = [name for name in names if name not in taken and name.startswith(prefixes)]
                 if label in banks and selection:
-                    voiced.append(render_group(selection, banks[label], label, True))
+                    voiced.append((label, render_group(selection, banks[label], label, True)))
                     taken.update(selection)
             if set(names) - taken or not voiced:
-                voiced.append(render_group(set(names) - taken, font, "guitars_fallback"))
-            width = max(map(len, voiced))
-            stems[group] = sum(np.pad(layer, ((0, width-len(layer)), (0, 0))) for layer in voiced)
+                voiced.append(("fallback", render_group(set(names) - taken, font, "guitars_fallback")))
+            # Choke FluidSynth's open-guitar release tail cleanly at palm-mute attacks, then match active RMS
+            # (-2.2 dB underneath open hits) so muted chugs and open chords transition seamlessly without bleed.
+            if guitar_render_profile == "stereo_palm_mute" and len(voiced) >= 2:
+                sec_map = midi_tick_seconds(midi)
+                voiced = [
+                    (lbl, _apply_open_to_mute_choke(arr, midi, rate, sec_map) if lbl == "guitar" else arr)
+                    for lbl, arr in voiced
+                ]
+                open_layers = [arr for lbl, arr in voiced if lbl != "muted"]
+                muted_idx = next((i for i, (lbl, _) in enumerate(voiced) if lbl == "muted"), None)
+                if open_layers and muted_idx is not None:
+                    def _active_rms(arr):
+                        hop = rate // 20
+                        trim = arr[:len(arr) // hop * hop]
+                        if not len(trim):
+                            return 0.0
+                        r = np.sqrt(np.mean(trim.reshape(-1, hop, 2) ** 2, axis=(1, 2)))
+                        act = r[r > max(0.001, 0.15 * float(r.max(initial=0)))]
+                        return float(np.quantile(act, 0.65)) if len(act) else 0.0
+                    open_r = _active_rms(open_layers[0])
+                    mute_r = _active_rms(voiced[muted_idx][1])
+                    if open_r > 0.002 and mute_r > 0.002:
+                        # Target palm-mutes ~2.2 dB below open power chords (0.78x) for realistic guitar punch
+                        scale = float(np.clip((0.78 * open_r) / mute_r, 0.15, 2.5))
+                        voiced[muted_idx] = ("muted", voiced[muted_idx][1] * scale)
+            layers = [arr for _, arr in voiced]
+            width = max(map(len, layers))
+            stems[group] = sum(np.pad(layer, ((0, width-len(layer)), (0, 0))) for layer in layers)
     size = max(map(len, stems.values()))
     mixes = {}
     balance = {}
+    if mix_profile == "vocal_focus_v1":
+        targets = {
+            "drums": 0.062 if lead_audio is not None else 0.056,
+            "bass": 0.048,
+            "lead": 0.098 if lead_audio is not None else 0.076,
+            "guitars": 0.052,
+            "lead_guitar": 0.048,
+        }
+    else:
+        targets = {
+            "drums": 0.045,
+            "bass": 0.042,
+            "lead": 0.104 if lead_audio is not None else 0.067,
+            "guitars": 0.049,
+            "lead_guitar": 0.041,
+        }
     for key, values in stems.items():
         if key in ("guitars", "lead_guitar", "bass"):
             cutoff = 105 if key != "bass" else 38
@@ -627,8 +917,7 @@ def render_mix(midi_path, out_dir, synth, font, *, lead_audio=None, style="metal
         complete = values[:len(values)//frame*frame]
         rms = np.sqrt(np.mean(complete.reshape(-1, frame, 2)**2, axis=(1, 2)))
         active = rms[rms > max(0.001, 0.12 * float(rms.max(initial=0)))]
-        target = {"drums": 0.045, "bass": 0.042, "lead": 0.104 if lead_audio is not None else 0.067,
-                  "guitars": 0.049, "lead_guitar": 0.041}[key]
+        target = targets[key]
         gain = float(np.clip(target / max(0.003, np.quantile(active, 0.65)), 0.32, 5.0)) if len(active) else 1.0
         balance[key] = gain
         stem = np.pad(values * gain, ((0, size-len(values)), (0, 0)))
@@ -640,20 +929,42 @@ def render_mix(midi_path, out_dir, synth, font, *, lead_audio=None, style="metal
             return np.sqrt(np.maximum(0, curve))[:, None]
 
         presence = np.clip(envelope(mixes["lead_guitar"]) / 0.068, 0, 1)
-        mixes["guitars"] *= 1 - 0.24 * presence
+        mixes["guitars"] *= 1 - (0.28 if mix_profile == "vocal_focus_v1" else 0.24) * presence
         if lead_audio is not None:
             vocal_presence = np.clip((envelope(mixes["lead"]) - 0.026) / 0.095, 0, 1)
             mixes["lead_guitar"] *= 1 - 0.5 * vocal_presence
-    bus_balance = vocal_backing_balance(mixes, rate) if lead_audio is not None else {}
+    if mix_profile == "vocal_focus_v1":
+        bus_balance = _vocal_focus_guitar_carve(mixes, rate, real_vocal=(lead_audio is not None))
+    else:
+        bus_balance = vocal_backing_balance(mixes, rate) if lead_audio is not None else {}
     mix = np.sum(list(mixes.values()), axis=0)
     if not np.isfinite(mix).all():
         raise ValueError("The mix contains non-finite samples")
     peak = max(float(np.abs(mix).max()), *(float(np.abs(stem).max()) for stem in mixes.values()))
-    shared = min(1.5, 0.96 / max(1e-6, peak))
-    for name, stem in mixes.items():
-        sf.write(out_dir/f"{name}.wav", np.clip(stem * shared, -1, 1), rate, subtype="PCM_24")
-    sf.write(out_dir/"cover.wav", mix * shared, rate, subtype="PCM_24")
-    return {"sample_rate": rate, "seconds": size / rate, "peak": float(np.abs(mix * shared).max()),
+    if mix_profile == "vocal_focus_v1":
+        # Preserve consistent perceived loudness while soft-limiting isolated drum transients cleanly (0 clipping)
+        shared = min(1.5, 0.94 / max(1e-6, peak))
+        mix_scaled = mix * shared
+        # Gentle soft-knee safety limiter only above 0.88 linear (-1.1 dBFS)
+        knee = 0.88
+        mag = np.abs(mix_scaled)
+        over = mag > knee
+        if np.any(over):
+            sign = np.sign(mix_scaled[over])
+            mix_scaled = mix_scaled.copy()
+            mix_scaled[over] = sign * (knee + 0.07 * np.tanh((mag[over] - knee) / 0.07))
+        for name, stem in mixes.items():
+            sf.write(out_dir/f"{name}.wav", np.clip(stem * shared, -1, 1), rate, subtype="PCM_24")
+        sf.write(out_dir/"cover.wav", np.clip(mix_scaled, -0.96, 0.96), rate, subtype="PCM_24")
+        final_peak = float(np.abs(np.clip(mix_scaled, -0.96, 0.96)).max())
+    else:
+        shared = min(1.5, 0.96 / max(1e-6, peak))
+        for name, stem in mixes.items():
+            sf.write(out_dir/f"{name}.wav", np.clip(stem * shared, -1, 1), rate, subtype="PCM_24")
+        sf.write(out_dir/"cover.wav", mix * shared, rate, subtype="PCM_24")
+        final_peak = float(np.abs(mix * shared).max())
+    return {"sample_rate": rate, "seconds": size / rate, "peak": final_peak,
+            "guitar_render_profile": guitar_render_profile, "mix_profile": mix_profile,
             "soundfonts": {"general": font.name, **{key: path.name for key, path in banks.items()}},
             "recorded_palm_mutes": mute_bank.name if mute_bank is not None else None,
             "stem_gain": balance, "vocal_backing_balance": bus_balance,

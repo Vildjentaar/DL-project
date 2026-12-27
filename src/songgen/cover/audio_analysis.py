@@ -147,8 +147,113 @@ def decode_notes(frames, onsets, *, monophonic=False):
     return sorted(output, key=lambda n: (n.start, n.pitch))
 
 
-def beat_grid(samples, bpm=None, downbeat=None, checkpoint=None):
+def active_audio_bounds(samples, rate=AUDIO_RATE):
+    """Return (first_active_s, last_active_s) where 50 ms frame RMS exceeds 4% of p90 song RMS."""
+    hop = max(1, rate // 20)
+    n = len(samples) // hop
+    if n < 1:
+        return 0.0, len(samples) / rate
+    rms = np.sqrt(np.mean(samples[:n * hop].reshape(n, hop, -1) ** 2, axis=(1, 2)))
+    p90 = float(np.quantile(rms, 0.90))
+    threshold = max(1e-3, 0.04 * p90)
+    active = np.flatnonzero(rms >= threshold)
+    if not len(active):
+        return 0.0, len(samples) / rate
+    return float(active[0] * hop / rate), float(min(len(samples), (active[-1] + 1) * hop) / rate)
+
+
+def clean_beat_sequence(beats):
+    """Repair isolated 1-2 beat tracker glitches while preserving genuine tempo changes.
+
+    Handles three isolated failure modes using a local surrounding beat-interval reference:
+      1. Spurious split beat: two consecutive short IBIs (<0.68x local) summing to ~1.0x local,
+         surrounded on both sides by normal local IBIs (protects genuine double-time transitions).
+      2. Isolated missed beat: one ~2.0x local gap surrounded on both sides by normal local IBIs.
+      3. Syncopation snap: a short/long outlier pair within 1..3 beats whose total span matches
+         the local beat count and returns to local tempo immediately afterward.
+    """
+    arr = np.asarray(beats, dtype=float).tolist()
+    repairs = []
+
+    def local_ibi(ibis, lo_idx, hi_idx):
+        ctx = [ibis[k] for k in range(max(0, lo_idx - 6), lo_idx)] + \
+              [ibis[k] for k in range(hi_idx + 1, min(len(ibis), hi_idx + 7))]
+        return float(np.median(ctx)) if ctx else float(np.median(ibis))
+
+    # Pass 1: remove isolated spurious split beats (two short IBIs summing to ~1 local beat)
+    changed = True
+    while changed and len(arr) >= 5:
+        changed = False
+        ibis = np.diff(arr)
+        for i in range(len(ibis) - 1):
+            ref = local_ibi(ibis, i, i + 1)
+            prev_ok = (i == 0) or (0.75 * ref <= ibis[i - 1] <= 1.25 * ref)
+            next_ok = (i + 2 >= len(ibis)) or (0.75 * ref <= ibis[i + 2] <= 1.25 * ref)
+            merged = ibis[i] + ibis[i + 1]
+            if (prev_ok and next_ok and ibis[i] < 0.68 * ref and ibis[i + 1] < 0.68 * ref
+                    and 0.78 * ref <= merged <= 1.25 * ref):
+                removed = arr.pop(i + 1)
+                repairs.append({"kind": "removed_split_beat", "time_s": round(removed, 3),
+                                "merged_ibi_s": round(float(merged), 3), "local_ibi_s": round(ref, 3)})
+                changed = True
+                break
+
+    # Pass 2: insert isolated missed beats (~2x local gap flanked by normal local beats)
+    changed = True
+    while changed and len(arr) >= 4:
+        changed = False
+        ibis = np.diff(arr)
+        for i in range(len(ibis)):
+            ref = local_ibi(ibis, i, i)
+            prev_ok = (i == 0) or (0.75 * ref <= ibis[i - 1] <= 1.25 * ref)
+            next_ok = (i + 1 >= len(ibis)) or (0.75 * ref <= ibis[i + 1] <= 1.25 * ref)
+            if prev_ok and next_ok and 1.65 * ref <= ibis[i] <= 2.35 * ref:
+                mid = 0.5 * (arr[i] + arr[i + 1])
+                arr.insert(i + 1, mid)
+                repairs.append({"kind": "inserted_missed_beat", "time_s": round(mid, 3),
+                                "gap_s": round(float(ibis[i]), 3), "local_ibi_s": round(ref, 3)})
+                changed = True
+                break
+
+    # Pass 3: smooth isolated syncopation snaps (compensating short/long outlier pair)
+    ibis = np.diff(arr)
+    i = 0
+    while i < len(ibis) - 1:
+        ref = local_ibi(ibis, i, i + 2)
+        short = ibis[i] < 0.72 * ref
+        long_ = ibis[i] > 1.28 * ref
+        if short or long_:
+            prev_ok = (i == 0) or (0.78 * ref <= ibis[i - 1] <= 1.22 * ref)
+            fixed = False
+            if prev_ok:
+                for span in (2, 3, 4):
+                    j = i + span - 1
+                    if j >= len(ibis):
+                        break
+                    opp = (ibis[j] > 1.28 * ref) if short else (ibis[j] < 0.72 * ref)
+                    after_ok = (j + 1 >= len(ibis)) or (0.78 * ref <= ibis[j + 1] <= 1.22 * ref)
+                    total = arr[j + 1] - arr[i]
+                    if opp and after_ok and abs(total - span * ref) <= 0.15 * span * ref:
+                        before_pts = [round(arr[m], 3) for m in range(i + 1, j + 1)]
+                        for step in range(1, span):
+                            arr[i + step] = arr[i] + total * (step / span)
+                        after_pts = [round(arr[m], 3) for m in range(i + 1, j + 1)]
+                        repairs.append({"kind": "smoothed_syncopation_jitter",
+                                        "start_s": round(arr[i], 3), "end_s": round(arr[j + 1], 3),
+                                        "before_s": before_pts, "after_s": after_pts, "local_ibi_s": round(ref, 3)})
+                        ibis = np.diff(arr)
+                        i = j + 1
+                        fixed = True
+                        break
+            if fixed:
+                continue
+        i += 1
+    return np.asarray(arr, dtype=float), repairs
+
+
+def beat_grid(samples, bpm=None, downbeat=None, checkpoint=None, *, return_info=False):
     length = len(samples) / AUDIO_RATE
+    first_active, last_active = active_audio_bounds(samples, AUDIO_RATE)
     manual = bpm is not None
     if checkpoint is not None and bpm is None and downbeat is None:
         import torch
@@ -159,15 +264,39 @@ def beat_grid(samples, bpm=None, downbeat=None, checkpoint=None):
         beats, bars = model(torch.from_numpy(samples), AUDIO_RATE)
         beats, bars = np.asarray(beats, dtype=float), np.asarray(bars, dtype=float)
         if len(beats) >= 8 and len(bars) >= 2:
+            beats, repairs = clean_beat_sequence(beats)
             interval = float(np.median(np.diff(beats)))
             distances = np.diff([int(np.argmin(np.abs(beats - bar))) for bar in bars])
             if np.mean(distances == 4) >= 0.7 and 0.20 <= interval <= 2.0:
                 first = int(np.argmin(np.abs(beats - bars[0]))) % 4
                 beats = beats[first:]
-                before = int(np.ceil(max(0, beats[0] - 0.12) / (4 * interval)))
-                prefix = beats[0] - interval * np.arange(4 * before, 0, -1)
-                suffix = beats[-1] + interval * np.arange(1, max(6, 5 + int((length-beats[-1])/interval)))
-                return np.concatenate((prefix, beats, suffix)), "Beat This", "detected"
+                first_detected_downbeat = float(beats[0])
+                # Only prepend a prefix bar if genuine pickup audio precedes the first downbeat
+                # or if there is a near-complete intro bar (>=3.2 beats). Pure short leading silence stays unpadded.
+                has_pickup_audio = first_active < first_detected_downbeat - 0.08
+                has_full_intro_bar = first_detected_downbeat >= 3.2 * interval
+                if first_detected_downbeat > 0.12 and (has_pickup_audio or has_full_intro_bar):
+                    before = int(np.ceil(max(0.0, first_detected_downbeat - 0.12) / (4 * interval)))
+                    prefix = beats[0] - interval * np.arange(4 * before, 0, -1)
+                else:
+                    before = 0
+                    prefix = np.empty(0, dtype=float)
+                # Extend suffix using the trailing local tempo only up to active audio end (+1 safety bar).
+                tail_interval = float(np.median(np.diff(beats[-min(16, len(beats)):])))
+                n_suffix = max(4, 4 + int(np.ceil(max(0.0, last_active - beats[-1]) / tail_interval)))
+                suffix = beats[-1] + tail_interval * np.arange(1, n_suffix + 1)
+                combined = np.concatenate((prefix, beats, suffix))
+                info = {
+                    "first_active_audio_s": round(first_active, 3),
+                    "last_active_audio_s": round(last_active, 3),
+                    "first_detected_downbeat_s": round(first_detected_downbeat, 3),
+                    "leading_pickup_detected": bool(has_pickup_audio and before > 0 and not has_full_intro_bar),
+                    "prefix_bars_added": before,
+                    "beat_repairs": repairs,
+                }
+                if return_info:
+                    return combined, "Beat This", "detected", info
+                return combined, "Beat This", "detected"
     hop = 220
     _, times, spec = stft(samples.mean(axis=1), AUDIO_RATE, nperseg=2048, noverlap=2048-hop)
     magnitude = np.log1p(80 * np.abs(spec))
@@ -196,7 +325,17 @@ def beat_grid(samples, bpm=None, downbeat=None, checkpoint=None):
         concentration = (np.exp(-0.5 * (phase_loss / 0.035)**2) * flux[peaks, None]).sum(0)
         downbeat = float(phases[concentration.argmax()])
     downbeat = downbeat or 0.0
-    ticks = downbeat + step * np.arange(max(8, int(np.ceil((length-downbeat)/step))+6))
+    ticks = downbeat + step * np.arange(max(8, int(np.ceil((last_active-downbeat)/step))+6))
+    info = {
+        "first_active_audio_s": round(first_active, 3),
+        "last_active_audio_s": round(last_active, 3),
+        "first_detected_downbeat_s": round(float(downbeat), 3),
+        "leading_pickup_detected": bool(first_active < float(downbeat) - 0.08),
+        "prefix_bars_added": 0,
+        "beat_repairs": [],
+    }
+    if return_info:
+        return ticks, "tempo override" if manual else "spectral flux", "4/4 assumed", info
     return ticks, "tempo override" if manual else "spectral flux", "4/4 assumed"
 
 
@@ -204,11 +343,22 @@ def midi_beat_guide(path):
     midi = MidiFile(path)
     if midi.type == 2 or midi.ticks_per_beat < 1:
         raise ValueError("Expected a synchronous MIDI beat guide")
+    # Measure musical extent from note events when present (ignore trailing empty end_of_track padding).
+    last_note_tick = 0
+    total_tick = 0
+    for message in midi.merged_track:
+        total_tick += message.time
+        if message.type in ("note_on", "note_off"):
+            last_note_tick = total_tick
+    musical_end_tick = last_note_tick if last_note_tick > 0 else total_tick
+    target_bars = max(1, (musical_end_tick + 4 * midi.ticks_per_beat - 1) // (4 * midi.ticks_per_beat))
+    target_beats = target_bars * 4 + 1
+
     beat, tick, elapsed, tempo = 0, 0, 0.0, 500000
     beats = []
     for message in midi.merged_track:
         ending = tick + message.time
-        while beat * midi.ticks_per_beat <= ending:
+        while beat < target_beats and beat * midi.ticks_per_beat <= ending:
             beats.append(elapsed + tick2second(beat*midi.ticks_per_beat-tick, midi.ticks_per_beat, tempo))
             beat += 1
         elapsed += tick2second(message.time, midi.ticks_per_beat, tempo)
@@ -217,40 +367,96 @@ def midi_beat_guide(path):
             raise ValueError("The beat guide must use 4/4")
         if message.type == "set_tempo":
             tempo = message.tempo
-    while len(beats) % 4 != 1:
+    while len(beats) < target_beats:
         beats.append(elapsed + tick2second(beat*midi.ticks_per_beat-tick, midi.ticks_per_beat, tempo))
         beat += 1
-    return np.asarray(beats), "MIDI beat guide", "4/4 source map"
+    return np.asarray(beats[:target_beats]), "MIDI beat guide", "4/4 source map"
 
 
-def infer_chords(accompaniment, beats, bars):
+def infer_chords(accompaniment, beats, bars, *, bass_notes=None, mode="legacy"):
+    if mode not in ("legacy", "bass_only", "bass_aware"):
+        raise ValueError(f"Unsupported chord mode: {mode}")
     labels = [(root, label, notes) for root in range(12) for label, notes in
               ((k, VOICINGS[k]) for k in ("M", "m", "7", "m7", "M7", "sus4", "dim", "5"))]
     template = np.array([[int((p-root) % 12 in notes) for p in range(12)] for root, _, notes in labels])
     roots = np.array([root for root, _, _ in labels])
+    is_sus = np.array([label == "sus4" for _, label, _ in labels], dtype=np.float32)
     emissions, activity = [], []
+    bass_confs, bass_tops = [], []
+    use_separate_bass = (mode != "legacy") and (bass_notes is not None)
     for slot in range(bars * 2):
         start, end = beats[slot * 2:slot * 2 + 3:2]
+        slot_dur = max(1e-4, float(end - start))
         chroma, bass = np.zeros(12), np.zeros(12)
         for n in accompaniment:
             overlap = min(end, n.end) - max(start, n.start)
             if overlap > 0:
                 chroma[n.pitch % 12] += overlap * n.velocity
-                if n.pitch < 55:
+                if not use_separate_bass and n.pitch < 55:
                     bass[n.pitch % 12] += overlap * n.velocity
+        bass_dur = 0.0
+        if use_separate_bass:
+            for n in bass_notes:
+                overlap = min(end, n.end) - max(start, n.start)
+                if overlap > 0:
+                    bass[n.pitch % 12] += overlap * n.velocity
+                    bass_dur += overlap
+            # Include dedicated bass evidence in harmonic chroma with moderate weight so sparse bass+lead slots work.
+            chroma = chroma + 0.5 * bass
+        else:
+            for n in accompaniment:
+                if n.pitch < 55:
+                    overlap = min(end, n.end) - max(start, n.start)
+                    if overlap > 0:
+                        bass_dur += overlap
         strength = chroma.sum()
         chroma /= max(strength, 1e-6)
-        bass /= max(bass.sum(), 1e-6)
+        bass_sum = float(bass.sum())
+        bass_norm = bass / max(bass_sum, 1e-6)
         missing = template @ (chroma < 0.065)
-        emissions.append(2.2 * (template @ chroma) + 0.80 * bass[roots] - 0.16 * missing)
-        activity.append(strength > 8 and np.count_nonzero(chroma >= .08) >= 2)
-    transition = 0.19 * (roots[:, None] != roots) + 0.06 * (np.arange(len(labels))[:, None] != np.arange(len(labels)))
+        if mode == "legacy":
+            emissions.append(2.2 * (template @ chroma) + 0.80 * bass_norm[roots] - 0.16 * missing)
+            activity.append(strength > 8 and np.count_nonzero(chroma >= .08) >= 2)
+            bass_confs.append(0.0)
+            bass_tops.append(-1)
+        else:
+            # Sustained, coherent bass supports the root; brief passing bass or mixed notes get attenuated.
+            dominance = float(bass_norm.max()) if bass_sum > 0 else 0.0
+            coverage = min(1.0, bass_dur / (0.45 * slot_dur))
+            bass_conf = coverage * dominance if bass_sum > 6.0 else 0.0
+            bass_in_chord = template @ bass_norm
+            # Root support scales with bass coherence; inversions still get chord-tone credit so C/E stays C:M.
+            score = (
+                2.2 * (template @ chroma)
+                + (0.35 + 0.75 * bass_conf) * bass_norm[roots]
+                + 0.25 * bass_conf * bass_in_chord
+                - 0.16 * missing
+                - 0.08 * is_sus
+            )
+            emissions.append(score)
+            activity.append(strength > 8 and np.count_nonzero(chroma >= .08) >= 2)
+            bass_confs.append(bass_conf)
+            bass_tops.append(int(np.argmax(bass_norm)) if bass_conf >= 0.45 else -1)
+
+    same_label_diff = np.arange(len(labels))[:, None] != np.arange(len(labels))
+    root_diff = roots[:, None] != roots
+    base_transition = 0.19 * root_diff + 0.06 * same_label_diff
     history = []
     running = emissions[0]
-    for emission in emissions[1:]:
+    for slot in range(1, len(emissions)):
+        if mode == "bass_aware":
+            prev_top, cur_top = bass_tops[slot - 1], bass_tops[slot]
+            if prev_top >= 0 and cur_top >= 0 and cur_top != prev_top and bass_confs[slot] >= 0.50:
+                # Confident bass root change: allow genuine fast chord changes without sus4 hysteresis.
+                transition = 0.06 * root_diff + 0.05 * same_label_diff
+            else:
+                # Steady bass or uncertain bass: gently suppress single-slot quality/root chatter.
+                transition = 0.22 * root_diff + 0.12 * same_label_diff
+        else:
+            transition = base_transition
         scores = running[:, None] - transition
         history.append(scores.argmax(axis=0))
-        running = emission + scores.max(axis=0)
+        running = emissions[slot] + scores.max(axis=0)
     state = int(running.argmax())
     path = [state]
     for previous in reversed(history):
